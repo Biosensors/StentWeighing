@@ -1,0 +1,20 @@
+; ---- Internal Adjustment script ----
+#STEP:IA
+INTERNAL ADJUSTMENT START
+CALIBRATING...
+CALIBRATING...
+ADJUSTMENT DONE
+
+; ---- Standard Weight readings ----
+#STEP:STD
+0.252
+0.253
+0.254
+DONE
+
+; ---- Normal Stent readings ----
+#STEP:NORM
+0.273
+0.272
+0.271
+DONE
