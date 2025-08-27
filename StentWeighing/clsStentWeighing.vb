@@ -10,6 +10,10 @@ Public Class clsStentWeighing
     Private strHeader As String
 
     Public Function OpenPort(ByVal Baudrate As Integer, ByVal TimeOut As Integer, ByVal PortNo As Integer) As Boolean
+        If SIMULATE_RS232 Then
+            OpenPort = True
+            Return True
+        End If
 
         moRS232 = New Rs232()
         OpenPort = False
@@ -49,6 +53,11 @@ Public Class clsStentWeighing
         Dim nBytesReceived As Integer = 0
         Dim sReceivedChars As String = ""
         Try
+            If SIMULATE_RS232 Then
+                Dim s As String = SIM_SERIAL_NO
+                Return s
+                'Return "1128273288" 'machine ID and Machine Name are hardcoded for simulation:TT10343-00
+            End If
             moRS232.DisableEvents()
             moRS232.Write(cINQUIRY_SERIALNO + vbCrLf)
 
@@ -94,7 +103,23 @@ Public Class clsStentWeighing
         Try
             strLogDateTime = LogDateTime
 
-            Sql = "insert into stentweightlogs (stntscankey, wono, stntserialno, coating, stepno, sequence, stntweight, weightedon, weightedby, machine, remarks) values('" & strLogScanKey & "', '" & workOrderNo & "',  '" & stentserialno & "', " & CoatValue & ", " & stepno & ", " & sequenceValue & ", '" & weight & "', '" & strLogDateTime & "', '" & sLogonUser & "', '" & MachineID & "', '" & remarks & "')"
+            'Sql = "insert into stentweightlogs (stntscankey, wono, stntserialno, coating, stepno, sequence, stntweight, weightedon, weightedby, machine, remarks) values('" & strLogScanKey & "', '" & workOrderNo & "',  '" & stentserialno & "', " & CoatValue & ", " & stepno & ", " & sequenceValue & ", '" & weight & "', '" & strLogDateTime & "', '" & sLogonUser & "', '" & MachineID & "', '" & remarks & "')"
+            Sql = "INSERT INTO stentweightlogs " &
+      "([stntscankey],[wono],[stntserialno],[coating],[stepno],[sequence],[stntweight],[weightedon],[weightedby],[machine],[remarks]) " &
+      "VALUES (" &
+      "'" & strLogScanKey & "', " &
+      "'" & workOrderNo & "', " &
+      "'" & stentserialno & "', " &
+      CoatValue & ", " &
+      stepno & ", " &
+      sequenceValue & ", " &
+      weight & ", " &
+      "GETDATE(), " &
+      "'" & sLogonUser & "', " &
+      "'" & MachineID & "', " &
+      "'" & remarks & "'" &
+      ")"
+
             db.insertQuery(Sql)
 
 
@@ -189,6 +214,21 @@ Public Class clsStentWeighing
         DATABIT = INIRead(Path.Combine(Directory.GetCurrentDirectory, iniFileName), "RS232Config", "DataBit")
         STOPBIT = INIRead(Path.Combine(Directory.GetCurrentDirectory, iniFileName), "RS232Config", "StopBit")
         XONXOFF = INIRead(Path.Combine(Directory.GetCurrentDirectory, iniFileName), "RS232Config", "XonXoff")
+
+        Dim sim As String = INIRead(Path.Combine(Directory.GetCurrentDirectory, iniFileName), "RS232Config", "Simulate")
+        SIMULATE_RS232 = (LCase(Trim(sim)) = "true" Or sim = "1" Or LCase(Trim(sim)) = "yes")
+
+        SIM_SERIAL_NO = INIRead(Path.Combine(Directory.GetCurrentDirectory, iniFileName), "RS232Config", "SimSerialNo")
+        If SIM_SERIAL_NO Is Nothing Then SIM_SERIAL_NO = "" : SIM_SERIAL_NO = SIM_SERIAL_NO.Trim()
+
+        SIM_DATA_FILE = INIRead(Path.Combine(Directory.GetCurrentDirectory, iniFileName), "RS232Config", "SimDataFile")
+        If SIM_DATA_FILE Is Nothing Then SIM_DATA_FILE = "" Else SIM_DATA_FILE = SIM_DATA_FILE.Trim()
+
+        Dim loopVal As String = INIRead(Path.Combine(Directory.GetCurrentDirectory, iniFileName), "RS232Config", "SimLoop")
+        SIM_DATA_LOOP = (LCase(Trim(loopVal)) = "true" Or loopVal = "1" Or LCase(Trim(loopVal)) = "yes")
+
+
+
 
     End Sub
 

@@ -340,7 +340,7 @@ Public Class FrmMachineDetails
 
     End Sub
 
-    Private Sub btnSave_Click(ByVal sender As System.Object, ByVal e As System.EventArgs) Handles btnSave.Click
+    Private Sub btnSave_Click_backup(ByVal sender As System.Object, ByVal e As System.EventArgs) Handles btnSave.Click
 
         Dim sPortNum As String = "1"
 
@@ -391,35 +391,148 @@ Public Class FrmMachineDetails
                         db.updateQuery(Sql)
                         WritetoINIFile(BAUDRATE, TIMEOUT, sPortNum, DATAPARITY, DATABIT, STOPBIT, XONXOFF)
                         MsgBox("Machine details updated successfuly.", MsgBoxStyle.Information)
+                        Me.DialogResult = DialogResult.OK
+                        Me.Close()
+
                     End If
                 Else
                     objClsStentWeighing.ClosePort()
-                    objClsStentWeighing.OpenPort(CInt(txtBaudRate.Text.Trim), CInt(txtTimeOut.Text.Trim), sPortNum)
-                    txtSerialNo.Text = objClsStentWeighing.GetSerialNo(SerialNoBytesRead)
 
-                    If Len(Trim(txtSerialNo.Text)) > 0 Then
-                        Sql = "select machineid,serialno from machines where hostname = '" & SystemName & "' or serialno = '" & txtSerialNo.Text & "'"
-                        ds = db.selectQuery(Sql)
-                        If ds.Tables(0).Rows.Count() > 0 Then
-                            MsgBox("This computer or weighing machine is already registered. Please try with another.")
-                            objClsStentWeighing.ClosePort()
-                            DisableControls()
-                            Exit Sub
-                        Else
-                            Sql = "insert into machines (machineid, name, serialno, hostname, baudrate, timeout, portno, status, useby) values('" & strMachineID & "', '" & strMachineName & "', '" & txtSerialNo.Text.Trim & "', '" & SystemName & "', '" & BAUDRATE & "', '" & TIMEOUT & "', '" & sPortNum & "', 1, '')"
-                            db.insertQuery(Sql)
-                            WritetoINIFile(BAUDRATE, TIMEOUT, sPortNum, DATAPARITY, DATABIT, STOPBIT, XONXOFF)
-                            MsgBox("New machine registered successfuly", MsgBoxStyle.Information)
-                            txtMachineID.ReadOnly = True
-                        End If
+                    If SIMULATE_RS232 Then
+                        ' no real COM open; just fake a serial
+                        Dim s As String = SIM_SERIAL_NO
+                        txtSerialNo.Text = s
+
                     Else
-                        MsgBox("Cannot connect to machine. Please try again.")
+                        If Not objClsStentWeighing.OpenPort(CInt(txtBaudRate.Text.Trim), CInt(txtTimeOut.Text.Trim), sPortNum) Then
+                            MsgBox("Cannot connect to machine. Please try again.")
+                            Exit Sub
+                        End If
+                        txtSerialNo.Text = objClsStentWeighing.GetSerialNo(SerialNoBytesRead)
+                        objClsStentWeighing.ClosePort()
                     End If
-
-                    objClsStentWeighing.ClosePort()
 
                 End If
             End If
+
+        Catch ex As System.Exception
+            MsgBox(ex.Message)
+        End Try
+    End Sub
+
+
+    Private Sub btnSave_Click(ByVal sender As System.Object, ByVal e As System.EventArgs) Handles btnSave.Click
+        Dim sPortNum As String = "1"
+
+        Try
+            ' ---- basic validation ----
+            If txtMachineID.Text = "" Then
+                MsgBox("Enter Machine ID", MsgBoxStyle.Information) : txtMachineID.Focus() : Exit Sub
+            ElseIf txtName.Text = "" Then
+                MsgBox("Enter Machine Name", MsgBoxStyle.Information) : txtName.Focus() : Exit Sub
+            ElseIf txtBaudRate.Text = "" Then
+                MsgBox("Enter Baud Rate", MsgBoxStyle.Information) : txtBaudRate.Focus() : Exit Sub
+            ElseIf Not IsNumeric(txtBaudRate.Text) Then
+                MsgBox("Enter Numeric Values for Baud Rate", MsgBoxStyle.Information)
+                txtBaudRate.Text = "" : txtBaudRate.Focus() : Exit Sub
+            ElseIf txtTimeOut.Text = "" Then
+                MsgBox("Enter Time Out", MsgBoxStyle.Information) : txtTimeOut.Focus() : Exit Sub
+            ElseIf Not IsNumeric(txtTimeOut.Text) Then
+                MsgBox("Enter Numeric Values for Time Out", MsgBoxStyle.Information)
+                txtTimeOut.Text = "" : txtTimeOut.Focus() : Exit Sub
+            End If
+
+            ' ---- collect values ----
+            If ddlPorts.SelectedItem IsNot Nothing Then
+                Dim strMachinePort As String = ddlPorts.SelectedItem.ToString()
+                If InStr(strMachinePort, "COM") > 0 Then
+                    sPortNum = Mid(strMachinePort, InStr(strMachinePort, "COM") + 3, Len(strMachinePort) - 3)
+                End If
+            End If
+
+            Dim strMachineID As String = txtMachineID.Text.Trim()
+            Dim strMachineName As String = txtName.Text.Trim()
+            BAUDRATE = CInt(txtBaudRate.Text.Trim())
+            TIMEOUT = CInt(txtTimeOut.Text.Trim())
+            SystemName = Environment.MachineName.ToString()
+
+            ' ---- EDIT existing (Machine ID textbox locked) -> UPDATE ----
+            If txtMachineID.ReadOnly = True AndAlso txtSerialNo.Text.Trim().Length > 0 Then
+                Sql = "update machines set name = '" & strMachineName &
+                  "', baudrate = '" & BAUDRATE &
+                  "', timeout = '" & TIMEOUT &
+                  "', portno = '" & sPortNum &
+                  "' where hostname = '" & SystemName & "'"
+                db.updateQuery(Sql)
+                WritetoINIFile(BAUDRATE, TIMEOUT, sPortNum, DATAPARITY, DATABIT, STOPBIT, XONXOFF)
+                MsgBox("Machine details updated successfully.", MsgBoxStyle.Information)
+                Me.DialogResult = DialogResult.OK
+                Me.Close()
+                Exit Sub
+            End If
+
+            ' ---- NEW registration ----
+            objClsStentWeighing.ClosePort()
+
+            If SIMULATE_RS232 Then
+                ' Use SimSerialNo from INI (normalize to 10 digits)
+                Dim s As String = SIM_SERIAL_NO
+                If String.IsNullOrWhiteSpace(s) Then
+                    s = (Date.Now.Ticks Mod 10000000000L).ToString()
+                End If
+                If s.Length < 10 Then
+                    s = s.PadLeft(10, "0"c)
+                ElseIf s.Length > 10 Then
+                    s = s.Substring(s.Length - 10)
+                End If
+                txtSerialNo.Text = s
+            Else
+                If Not objClsStentWeighing.OpenPort(CInt(txtBaudRate.Text.Trim), CInt(txtTimeOut.Text.Trim), sPortNum) Then
+                    MsgBox("Cannot connect to machine. Please try again.")
+                    Exit Sub
+                End If
+                txtSerialNo.Text = objClsStentWeighing.GetSerialNo(SerialNoBytesRead)
+                objClsStentWeighing.ClosePort()
+            End If
+
+            If Len(Trim(txtSerialNo.Text)) = 0 Then
+                MsgBox("Serial number not available.", MsgBoxStyle.Critical)
+                Exit Sub
+            End If
+
+            ' prevent duplicates (same host or same serial already registered)
+            Sql = "select machineid,serialno from machines where hostname = '" & SystemName &
+              "' or serialno = '" & txtSerialNo.Text.Trim() & "'"
+            ds = db.selectQuery(Sql)
+            If ds.Tables(0).Rows.Count() > 0 Then
+                MsgBox("This computer or weighing machine is already registered. Please try with another.", MsgBoxStyle.Critical)
+                objClsStentWeighing.ClosePort()
+                DisableControls()
+                Exit Sub
+            End If
+
+            ' insert new machine (status=1: active; useby empty for now)
+            Sql = "insert into machines (machineid, name, serialno, hostname, baudrate, timeout, portno, status, useby) values (" &
+              "'" & strMachineID & "', " &
+              "'" & strMachineName & "', " &
+              "'" & txtSerialNo.Text.Trim() & "', " &
+              "'" & SystemName & "', " &
+              "'" & BAUDRATE & "', " &
+              "'" & TIMEOUT & "', " &
+              "'" & sPortNum & "', " &
+              "1, " &
+              "''" &
+              ")"
+            db.insertQuery(Sql)
+            WritetoINIFile(BAUDRATE, TIMEOUT, sPortNum, DATAPARITY, DATABIT, STOPBIT, XONXOFF)
+            MsgBox("New machine registered successfully.", MsgBoxStyle.Information)
+            txtMachineID.ReadOnly = True
+
+            ' signal success to caller so it can refresh and enable UI
+            Me.DialogResult = DialogResult.OK
+            Me.Close()
+            Exit Sub
+
         Catch ex As System.Exception
             MsgBox(ex.Message)
         End Try

@@ -11,6 +11,12 @@ Module WeiManMain
     Public STOPBIT As Integer = 0
     Public XONXOFF As Boolean = 1    'True
     Public TOLERANCE As Double = 0.002
+    'for simulation without real RS232 device
+    Public SIMULATE_RS232 As Boolean = False   ' <-- add this line
+    Public SIM_SERIAL_NO As String = ""
+    Public SIM_DATA_FILE As String = ""     ' relative or absolute path
+    Public SIM_DATA_LOOP As Boolean = False
+
     Public Const cINQUIRY_SERIALNO As String = "I4"
     Public Const cRESET_MACHINE As String = "@"
     Public SerialNoBytesRead As Integer = 25

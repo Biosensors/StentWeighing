@@ -1,4 +1,4 @@
-Imports System
+﻿Imports System
 Imports System.Data
 Imports System.Data.SqlClient
 Imports System.Text
@@ -6,6 +6,13 @@ Imports StentWeighing.StentWeighingMain
 Imports System.IO
 
 Public Class FrmWeighing
+    ' Simulation support
+    Private SimTimer As New Timer()
+    Private Rng As New Random()
+    ' --- File simulation state ---
+    Private SimLines As New Queue(Of String)()
+    Private SimCurrentSection As String = ""   ' "IA" (Internal Adj), "STD", "NORM"
+
 
     Dim StandardStentInputValue, NormalStentInputValue As Double
     Dim strSerialNo As String
@@ -25,6 +32,158 @@ Public Class FrmWeighing
     Private sLogFilePath As String
     Public sStentGridWO As String
     Dim p As New System.Diagnostics.Process
+
+    Private Sub LoadSimDataFromFile()
+        SimLines.Clear()
+        Try
+            Dim p As String = SIM_DATA_FILE
+            If String.IsNullOrWhiteSpace(p) Then Return
+
+            If Not Path.IsPathRooted(p) Then
+                p = Path.Combine(Directory.GetCurrentDirectory(), p)
+            End If
+
+            If File.Exists(p) Then
+                For Each sLine As String In File.ReadAllLines(p)
+                    Dim s As String = If(sLine, String.Empty).Trim()
+                    If s = "" OrElse s.StartsWith(";", StringComparison.Ordinal) Then Continue For
+                    SimLines.Enqueue(s)
+                Next
+            Else
+                ' Optional: seed a minimal script if file is missing
+                SimLines.Enqueue("#STEP:IA")
+                SimLines.Enqueue("INTERNAL ADJUSTMENT START")
+                SimLines.Enqueue("CALIBRATING...")
+                SimLines.Enqueue("DONE")
+
+                SimLines.Enqueue("#STEP:STD")
+                SimLines.Enqueue("0.252")
+                SimLines.Enqueue("0.254")
+                SimLines.Enqueue("DONE")
+
+                SimLines.Enqueue("#STEP:NORM")
+                SimLines.Enqueue("0.271")
+                SimLines.Enqueue("0.272")
+                SimLines.Enqueue("DONE")
+            End If
+        Catch ex As Exception
+            ' (optional) log ex.Message
+        End Try
+    End Sub
+
+
+    ' FrmWeighing.vb
+    Private Sub StartFileSimulatorForCurrentTab()
+        If Not SIMULATE_RS232 Then Return
+
+        ' Map tab -> tag
+        Dim tag As String = If(nCurrentTAB = 1, "IA",
+                   If(nCurrentTAB = 2, "STD",
+                   If(nCurrentTAB = 3, "NORM", "")))
+        If tag = "" Then Return
+
+        ' Always start fresh at the top of the script
+        SimTimer.Stop()
+        RemoveHandler SimTimer.Tick, AddressOf SimTimer_Tick
+        LoadSimDataFromFile()        ' <— reload file every time
+
+        ' Fast-forward to the section we need
+        SimCurrentSection = ""
+        Dim safety As Integer = SimLines.Count + 5
+        While SimLines.Count > 0 AndAlso safety > 0
+            Dim peek As String = SimLines.Peek()
+            If peek.StartsWith("#STEP:", StringComparison.OrdinalIgnoreCase) Then
+                Dim t = peek.Substring(6).Trim().ToUpperInvariant()
+                If t = tag Then
+                    SimLines.Dequeue()       ' consume the marker
+                    SimCurrentSection = tag  ' lock to this section
+                    Exit While
+                End If
+            End If
+            SimLines.Dequeue()   ' skip until we hit the tag we want
+            safety -= 1
+        End While
+
+        ' Reset previous UI/buffer for this step
+        If nCurrentTAB = 1 Then
+            sIntAdjustmentStatus = ""
+            txtInternalAdjust.Clear()
+            lblMsgWaiting.Visible = True
+        ElseIf nCurrentTAB = 2 Then
+            txtStandardWeight.Clear()
+        ElseIf nCurrentTAB = 3 Then
+            txtNormalStentWeight.Clear()
+        End If
+
+        ' Go
+        AddHandler SimTimer.Tick, AddressOf SimTimer_Tick
+        SimTimer.Interval = 600
+        SimTimer.Start()
+    End Sub
+
+
+    Private Sub SimTimer_Tick(sender As Object, e As EventArgs)
+        If SimLines.Count = 0 Then
+            If SIM_DATA_LOOP Then
+                LoadSimDataFromFile()
+            Else
+                SimTimer.Stop()
+                Return
+            End If
+        End If
+
+        Dim line As String = SimLines.Dequeue()
+
+        ' Section marker?
+        If line.StartsWith("#STEP:", StringComparison.OrdinalIgnoreCase) Then
+            ' Example: #STEP:IA  or  #STEP:STD  or  #STEP:NORM
+            Dim tag = line.Substring(6).Trim().ToUpperInvariant()
+            If tag = "IA" Or tag = "STD" Or tag = "NORM" Then
+                SimCurrentSection = tag
+            End If
+            Return
+        End If
+
+        ' Only act if the file is currently in the section matching the active tab.
+        Dim activeTag As String = If(nCurrentTAB = 1, "IA", If(nCurrentTAB = 2, "STD", If(nCurrentTAB = 3, "NORM", "")))
+        If SimCurrentSection <> activeTag Then
+            ' Skip lines until the section matches the current tab
+            Return
+        End If
+
+        ' Process a data line for the active step
+        If nCurrentTAB = 1 Then
+            ' INTERNAL ADJUSTMENT: append text and watch for DONE/ABORT
+            sIntAdjustmentStatus &= line & vbCrLf
+            ' timerInternalAdjust_Tick already mirrors sIntAdjustmentStatus into the textbox
+            If line.ToUpperInvariant().Contains("DONE") Then
+                SimTimer.Stop()
+            ElseIf line.ToUpperInvariant().Contains("ABORT") Then
+                SimTimer.Stop()
+            End If
+
+        ElseIf nCurrentTAB = 2 Then
+            ' STANDARD WEIGHT: numeric lines fill txtStandardWeight
+            Dim v As Double
+            If Double.TryParse(line, Globalization.NumberStyles.Any, Globalization.CultureInfo.InvariantCulture, v) Then
+                txtStandardWeight.Text = v.ToString("0.000", Globalization.CultureInfo.InvariantCulture)
+            End If
+            If line.ToUpperInvariant() = "DONE" Then
+                SimTimer.Stop()
+            End If
+
+        ElseIf nCurrentTAB = 3 Then
+            ' NORMAL STENT WEIGHT: numeric lines fill txtNormalStentWeight
+            Dim v As Double
+            If Double.TryParse(line, Globalization.NumberStyles.Any, Globalization.CultureInfo.InvariantCulture, v) Then
+                txtNormalStentWeight.Text = v.ToString("0.000", Globalization.CultureInfo.InvariantCulture)
+            End If
+            If line.ToUpperInvariant() = "DONE" Then
+                SimTimer.Stop()
+            End If
+        End If
+    End Sub
+
 
     Private Sub FrmWeighing_Load(ByVal sender As Object, ByVal e As System.EventArgs) Handles Me.Load
 
@@ -51,7 +210,9 @@ Public Class FrmWeighing
 
     End Sub
 
-    Private Sub ConnectToMachine()
+    Private Sub ConnectToMachine_backup()
+        SystemName = Environment.MachineName
+
         Try
             objClsStentWeighing.SetRs232Parameters()
             objClsStentWeighing.SetSettingsParameter()
@@ -70,8 +231,11 @@ Public Class FrmWeighing
                     Exit Sub
                 Else
                     objClsStentWeighing.ClosePort()
-                    objClsStentWeighing.OpenPort(BAUDRATE, TIMEOUT, PORTNO)
+                    If Not SIMULATE_RS232 Then
+                        objClsStentWeighing.OpenPort(BAUDRATE, TIMEOUT, PORTNO)
+                    End If
                     strSerialNo = objClsStentWeighing.GetSerialNo(SerialNoBytesRead)
+
 
                     If Len(Trim(strSerialNo)) <> 0 And strSerialNo <> "" Then
 
@@ -115,6 +279,74 @@ Public Class FrmWeighing
         End Try
     End Sub
 
+    Private Sub ConnectToMachine()
+        SystemName = Environment.MachineName
+
+        Try
+            ' Load INI/settings first (brings in SIMULATE_RS232 / SIM_SERIAL_NO, etc.)
+            objClsStentWeighing.SetRs232Parameters()
+            objClsStentWeighing.SetSettingsParameter()
+
+            If MAX_STDWEIGHTSTEPS <> 2 AndAlso MAX_STDWEIGHTSTEPS <> 3 Then
+                MAX_STDWEIGHTSTEPS = 3
+            End If
+
+            ' 1) Find the active machine row for THIS host
+            Sql = "select top 1 machineid, name, serialno, autologoffmins, status " &
+              "from machines where hostname = '" & SystemName & "' and status = 1"
+            ds = db.selectQuery(Sql)
+
+            If ds.Tables(0).Rows.Count = 0 Then
+                ' Not registered yet → let user register, then re-try
+                MsgBox("Please register this computer with the weighing machine first and then proceed.", MsgBoxStyle.Information)
+                Dim dlg = frmMachDetails.ShowDialog()
+                If dlg = DialogResult.OK Then
+                    ' try again after successful save
+                    ConnectToMachine()
+                End If
+                Exit Sub
+            End If
+
+            ' 2) We have a row; read DB values
+            Dim dbMachineId As String = ds.Tables(0).Rows(0)("machineid").ToString()
+            Dim dbName As String = ds.Tables(0).Rows(0)("name").ToString()
+            Dim dbSerial As String = ds.Tables(0).Rows(0)("serialno").ToString()
+
+            ' 3) Get the serial from device (or simulation)
+            objClsStentWeighing.ClosePort()
+            If Not SIMULATE_RS232 Then
+                objClsStentWeighing.OpenPort(BAUDRATE, TIMEOUT, PORTNO)
+            End If
+            strSerialNo = objClsStentWeighing.GetSerialNo(SerialNoBytesRead)
+            objClsStentWeighing.ClosePort()
+
+            ' In simulation (or if nothing read), fall back to DB serial so UI can enable
+            If String.IsNullOrWhiteSpace(strSerialNo) Then
+                strSerialNo = dbSerial
+            End If
+
+            ' 4) Enable UI and reflect machine info
+            MachineID = dbMachineId
+            txtMachineName.Text = dbName
+            txtColor.BackColor = Color.Lime
+            txtSerialNumber.Text = strSerialNo
+
+            tabStentWeight.Enabled = True
+            gboxMachineDetails.Enabled = True
+            gboxWODetails.Enabled = True
+            btnNextWO.Enabled = True
+            btnMachineDetails.Enabled = False
+            txtwrkordno.Focus()
+
+            ' 5) Mark "in use" by current user (same as real flow)
+            Sql = "update machines set useby = '" & sLogonUser & "' where machineid = '" & MachineID & "'"
+            db.updateQuery(Sql)
+
+        Catch ex As Exception
+            MsgBox(ex.Message)
+        End Try
+    End Sub
+
     Private Sub CompleteWorkOrderProcess()
         Try
             If txtwrkordno.ReadOnly = False Then
@@ -145,6 +377,9 @@ Public Class FrmWeighing
                         btnCancel.Enabled = True
                         nCurrentTAB = 1
                         sequenceNo = 0
+                        'for simulation
+                        StartFileSimulatorForCurrentTab()
+                        'end for simulation
                         txtInternalAdjust.Focus()
                     Else
                         MsgBox("Invalid Work Order No", MsgBoxStyle.Critical)
@@ -902,6 +1137,8 @@ Public Class FrmWeighing
         txtStandardWeightStep1.BackColor = Color.Empty
         txtStandardWeightStep2.BackColor = Color.Empty
         txtStandardWeightStep3.BackColor = Color.Empty
+        ' ... clear fields ...
+        If SIMULATE_RS232 Then StartFileSimulatorForCurrentTab()
     End Sub
 
     Private Sub txtStandardStentSerialNo_KeyPress(ByVal sender As Object, ByVal e As System.Windows.Forms.KeyPressEventArgs) Handles txtStandardStentSerialNo.KeyPress
@@ -934,6 +1171,8 @@ Public Class FrmWeighing
         txtNormalStentWeightStep1.BackColor = Color.Empty
         txtNormalStentWeightStep2.BackColor = Color.Empty
         txtNormalStentWeightStep3.BackColor = Color.Empty
+        ' << start file-driven simulator for the active step >>
+        If SIMULATE_RS232 Then StartFileSimulatorForCurrentTab()
     End Sub
 
     Private Sub txtNormalStentSerialNo_KeyPress(ByVal sender As Object, ByVal e As System.Windows.Forms.KeyPressEventArgs) Handles txtNormalStentSerialNo.KeyPress
@@ -980,11 +1219,25 @@ Public Class FrmWeighing
         End If
     End Sub
 
+    Private Sub btnMachineDetails_Click_backup(ByVal sender As System.Object, ByVal e As System.EventArgs) Handles btnMachineDetails.Click
+        objClsStentWeighing.ClosePort()
+        ClearControls()
+        'frmMachDetails.ShowDialog()
+        ' show the dialog
+        Dim res = frmMachDetails.ShowDialog()
+        ' after it closes, refresh the main form’s machine status
+        ConnectToMachine()
+    End Sub
+
     Private Sub btnMachineDetails_Click(ByVal sender As System.Object, ByVal e As System.EventArgs) Handles btnMachineDetails.Click
         objClsStentWeighing.ClosePort()
         ClearControls()
-        frmMachDetails.ShowDialog()
+        Dim res = frmMachDetails.ShowDialog()
+        If res = DialogResult.OK Then
+            ConnectToMachine()   ' <-- enables tabs & groups based on DB state
+        End If
     End Sub
+
 
     Private Sub btnNextWO_Click(ByVal sender As System.Object, ByVal e As System.EventArgs) Handles btnNextWO.Click
         objClsStentWeighing.ClosePort()
